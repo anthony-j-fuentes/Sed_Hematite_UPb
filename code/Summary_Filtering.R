@@ -7,10 +7,8 @@ library(patchwork)
 library(tidyverse)
 library(showtext)
 
+
 setwd("~/GitHub/Sed_Hematite_UPb")
-# Define the output directory and create it if it doesn't exist
-
-
 
 ##### Functions ####
 splt_data <- function(df, sample, prop) {
@@ -137,13 +135,15 @@ elbow_plot <- function(report_df, name, type = "Pb", scale = "relative", pos_slo
   } else {
     stop("Type must be 'U' or 'Pb'")
   }
-  
+  if (scale== 'relative'){
+    scale_txt<-'Relative'
+  }else{scale_txt<-'Absolute'}
   p <- ggplot(plot_data, aes(x = .data[[x_col]], y = rel_error_pct)) +
     geom_point(aes(size = n_points, color = Valid_Slope), alpha = 0.7) +
     scale_color_manual(values = c("Negative" = "#2c7bb6", "Positive" = "#d7191c")) +
     theme_bw() +
     labs(
-      title = paste("Single Grain Isochron Precision vs.", prefix, scale, "Spread"),
+      title = paste("Single Grain Isochron Precision vs.", prefix, scale_txt, "Spread"),
       x = x_label,
       y = "Relative Age Error (95% CI / Age)",
       size = "n points",
@@ -160,90 +160,92 @@ elbow_plot <- function(report_df, name, type = "Pb", scale = "relative", pos_slo
 
 audit_thrs <- function(report_df, start, end, step, 
                        type = "Pb", scale = "relative", 
-                       precision_limit = 0.5) {
-
+                       precision_limit = c(0.1, 0.25, 0.5)) {
   
   if (type == "U") {
-    x_col <- if(scale == "relative") "U_Pb_Pct_Spread" else "U_Pb_Abs_Spread"
+    x_col <- if (scale == "relative") "U_Pb_Pct_Spread" else "U_Pb_Abs_Spread"
   } else {
-    x_col <- if(scale == "relative") "Pb_Pb_Pct_Spread" else "Pb_Pb_Abs_Spread"
+    x_col <- if (scale == "relative") "Pb_Pb_Pct_Spread" else "Pb_Pb_Abs_Spread"
   }
   
-
   threshold_steps <- seq(from = start, to = end, by = step)
   
-
+  # Compute relative error once, drop unusable rows once
+  base_df <- report_df %>%
+    filter(!is.na(age), !is.na(ci)) %>%
+    mutate(.rel_err = ci / age)
+  
   results <- lapply(threshold_steps, function(t) {
-    passed_data <- report_df %>%
-      filter(.data[[x_col]] >= t) %>%
-      filter(!is.na(age), !is.na(ci))
-    
+    passed_data  <- base_df %>% filter(.data[[x_col]] >= t)
     total_grains <- nrow(passed_data)
     
-
-    if (total_grains == 0) {
-      return(data.frame(
-        threshold = t,
-        total_grains = 0,
-        precise_grains = 0,
-        success_proportion = NaN,
-        stringsAsFactors = FALSE
-      ))
+    row <- data.frame(threshold = t, total_grains = total_grains)
+    
+    # Add a grains / proportion column pair for each precision limit
+    for (pl in precision_limit) {
+      precise_count <- sum(passed_data$.rel_err <= pl, na.rm = TRUE)
+      
+      row[[paste0(pl, "_grains")]]     <- precise_count
+      row[[paste0(pl, "_proportion")]] <- if (total_grains == 0) NaN else precise_count / total_grains
     }
     
-    precise_count <- sum((passed_data$ci / passed_data$age) <= precision_limit, na.rm = TRUE)
-    
-    data.frame(
-      threshold = t,
-      total_grains = total_grains,
-      precise_grains = precise_count,
-      success_proportion = precise_count / total_grains,
-      stringsAsFactors = FALSE
-    )
+    row
   })
   
-  return(bind_rows(results))
+  bind_rows(results)
 }
 
 
-
-plot_audit_results <- function(audit_df, type = "Pb", scale = "relative", 
-                               hex_color = "#008080") {
-
+plot_audit_results <- function(audit_df, type = "Pb", scale = "relative",
+                               palette = "viridis") {
   
-
   if (type == "Pb") {
     iso_math <- bquote(""^207*Pb/""^206*Pb)
   } else {
     iso_math <- bquote(""^238*U/""^206*Pb)
   }
   
-  scale_txt <- if(scale == "relative") "Relative (%)" else "Absolute"
+  scale_txt   <- if (scale == "relative") "Relative (%)" else "Absolute"
   x_lab_final <- bquote("Threshold (" * .(scale_txt) ~ .(iso_math) * ")")
   
-
-  p <- ggplot(audit_df, aes(x = threshold, y = success_proportion)) +
-
-    geom_line(aes(group = 1), color = hex_color, linewidth = 1) +
-    
-    # Shape 23 is the diamond with a separate border (color) and fill
-    geom_point(shape = 23, 
-               size = 4, 
-               fill = hex_color, 
-               color = "black", 
-               stroke = 0.8) +
-    
+  # Detect every "<limit>_proportion" column, however many were passed to audit_thrs
+  prop_cols <- grep("_proportion$", names(audit_df), value = TRUE)
+  if (length(prop_cols) == 0) {
+    stop("No '*_proportion' columns found in audit_df. Was it created by audit_thrs()?")
+  }
+  
+  # Order legend entries numerically by precision limit
+  limits     <- as.numeric(sub("_proportion$", "", prop_cols))
+  prop_cols  <- prop_cols[order(limits)]
+  limit_lvls <- as.character(sort(limits))
+  
+  plot_df <- audit_df %>%
+    select(threshold, all_of(prop_cols)) %>%
+    pivot_longer(cols = all_of(prop_cols),
+                 names_to = "precision_limit",
+                 values_to = "proportion") %>%
+    mutate(precision_limit = factor(sub("_proportion$", "", precision_limit),
+                                    levels = limit_lvls))
+  
+  p <- ggplot(plot_df, aes(x = threshold, y = proportion,
+                           group = precision_limit,
+                           color = precision_limit,
+                           fill  = precision_limit)) +
+    geom_line(linewidth = 1, na.rm = TRUE) +
+    # Shape 23 = diamond with separate border (color) and fill
+    geom_point(shape = 23, size = 4, color = "black", stroke = 0.8, na.rm = TRUE) +
+    scale_color_viridis_d(option = palette, end = 0.9, name = "CI/Age < X") +
+    scale_fill_viridis_d(option = palette, end = 0.9, name = "CI/Age < X") +
     scale_y_continuous(
-      limits = c(0, 1.05), 
+      limits = c(0, 1.05),
       breaks = seq(0, 1, 0.1),
       expand = c(0, 0.02)
     ) +
-    
     theme_bw() +
     labs(
-      title = "Filtered Grains vs Threshold ",
+      title = "Filtered Grains vs Threshold",
       x = x_lab_final,
-      y = "Propotion of Grains with CI/Age < 0.5"
+      y = "Proportion of Grains"
     ) +
     theme(
       axis.title = element_text(size = 14),
@@ -252,6 +254,8 @@ plot_audit_results <- function(audit_df, type = "Pb", scale = "relative",
   
   return(p)
 }
+
+
 
 filter_composition<- function(upb,comp,print=FALSE){
   
@@ -364,23 +368,25 @@ mswd_filt <- function(df, prop, thrs, age_prp) {
 }
 
 # Thus function generates summary tables 
-all_summary_data<-function(df,names,comp,prop,low=0,hi=0.5,step=0.005,
-                    scale,type){
+# This function generates summary tables 
+all_summary_data <- function(df, names, comp, prop, low = 0, hi = 0.5, step = 0.005,
+                             scale, type, precision_limit = c(0.1, 0.15,0.2,0.25,0.3,0.35,0.4,0.45, 0.5)) {
+  
   base_df <- df %>%
     mutate(sample_grp = str_remove(X, "_\\d+$")) %>%
     filter_composition(comp = comp)
-  summary_list<-imap(names, function(name,idx){
-    get_spread_report(base_df,name)
-    
+  
+  summary_list <- imap(names, function(name, idx) {
+    get_spread_report(base_df, name)
   })
-  all_summary<-bind_rows(summary_list)
+  all_summary <- bind_rows(summary_list)
   
-  audit_df<-audit_thrs(all_summary,start=low,end=hi,step=step,
-                       scale=scale,type=type)
+  audit_df <- audit_thrs(all_summary, start = low, end = hi, step = step,
+                         scale = scale, type = type,
+                         precision_limit = precision_limit)
   
-  return(list(sum=all_summary,audit=audit_df))
+  return(list(sum = all_summary, audit = audit_df))
 }
-
 
 do_filtering <- function(df, name, prop, comp, pts,
                          low_thrs, up_thrs, 
@@ -430,7 +436,7 @@ text_ages<- function(df,txt_df,txt){
 
 
 ###### Main code body######
-out_dir <- "~/GitHub/Sed_Hematite_UPb/figures/paper_fig"
+out_dir <- "figures/paper_fig"
 
 
 #### Read in the data ##### 
@@ -486,7 +492,7 @@ common_cols <- Reduce(intersect, lapply(all_data, names))
 
 big_data<-bind_rows(lapply(all_data, function(x) x[common_cols]))
 
-pts_omit<-rbind(apr_24_02_pts,apr_24_02_pts,day_01_pts,day_02_pts,
+pts_omit<-rbind(apr_24_pts,apr_24_02_pts,day_01_pts,day_02_pts,
                 day_03_pts,day_04_pts,day_05_pts)
 
 # Grain classification 
@@ -532,7 +538,7 @@ p<-elbow_plot(sum_tables$sum,'all_summary','Pb',"absolute")+coord_cartesian(xlim
            fill = "white",size = 14/2.8, label.size = 1,label.r = unit(0, "lines") ,
            linewidth=0.5)+
   annotate("label", 
-           x = 0.045, y = 4, 
+           x = 0.047, y = 4, 
            label = 'Higher Threshold (0.04)', angle = 90, color = 'black',       
            fill = "white",size = 14/2.8, label.size = 1,label.r = unit(0, "lines") ,
            linewidth=0.5)
@@ -541,7 +547,7 @@ p
 
 
 p2<-plot_audit_results(sum_tables$audit,type = type,scale=scale)+
-  coord_cartesian(xlim = c(0, 0.06),ylim = c(0.6,1))+
+  coord_cartesian(xlim = c(0, 0.06),ylim = c(0.0,1))+
   geom_vline(xintercept = 0.015, 
              linetype = "dashed", 
              color = "black", 
@@ -555,18 +561,18 @@ p2<-plot_audit_results(sum_tables$audit,type = type,scale=scale)+
         axis.text.y=element_text(family='Arial',size=14, color='black'),
         plot.title = element_text(size=16,hjust=0.5))+
         annotate("label", 
-           x = 0.0165, y = 0.75, 
+           x = 0.017, y = 0.25, 
            label = 'Lower Threshold (0.015)', angle = 90, color = 'black',       
            fill = "white",size = 14/2.8, label.size = 1,label.r = unit(0, "lines") ,
            linewidth=0.5)+
         annotate("label", 
-           x = 0.0415, y = 0.75, 
+           x = 0.0415, y = 0.25, 
            label = 'Higher Threshold (0.04)', angle = 90, color = 'black',       
            fill = "white",size = 14/2.8, label.size = 1,label.r = unit(0, "lines") ,
            linewidth=0.5)+
-        annotate("point", x = 0.0, y = 0.989, size=10, 
+        annotate("point", x = 0.0, y = 0.949, size=10, 
                  shape=21,fill='white',color='black',stroke=1.5)+
-      annotate('text', x=0,0,y=0.99, label='B',family='Arial',
+      annotate('text', x=0,0,y=0.95, label='B',family='Arial',
                fontface='bold',size=14/2.8)
         
 
@@ -577,7 +583,7 @@ combo<-p/p2
 combo
 
 showtext::showtext_auto()
-ggsave(filename = file.path(out_dir, "elbow_plot.pdf"), plot = combo,
+ggsave(filename = file.path(out_dir, "elbow_plot_v2.pdf"), plot = combo,
        width = 10, 
        height = 12)
 showtext::showtext_auto(FALSE)
@@ -588,14 +594,14 @@ showtext::showtext_auto(FALSE)
 
 
 lra_ages<-do_filtering(df=big_data,name='LRa',prop=prop_val,comp=hematite_grains,low_thrs = lo_thrs,up_thrs=hi_thrs, 
-                       scale=scale,pts=pts_omit,age_prop =0.5 ,mswd_cutoff=mswd,type=type)
+                       scale=scale,pts=pts_omit,age_prop =0.1 ,mswd_cutoff=mswd,type=type)
 
 brc_ages<-do_filtering(df=big_data,name='BRc',prop=prop_val,comp=hematite_grains,low_thrs = lo_thrs,up_thrs=hi_thrs, 
-                       scale=scale,pts=pts_omit,age_prop =0.5 ,mswd_cutoff=mswd,type=type)
+                       scale=scale,pts=pts_omit,age_prop =0.1 ,mswd_cutoff=mswd,type=type)
 
 
 bre_ages<-do_filtering(df=big_data,name='BRe',prop=prop_val,comp=hematite_grains,low_thrs = lo_thrs,up_thrs=hi_thrs, 
-                       scale=scale,pts=pts_omit,age_prop =0.5 ,mswd_cutoff=mswd,type=type)
+                       scale=scale,pts=pts_omit,age_prop =0.1 ,mswd_cutoff=mswd,type=type)
 
 
 
@@ -603,17 +609,17 @@ bre_ages<-do_filtering(df=big_data,name='BRe',prop=prop_val,comp=hematite_grains
 
 # LRa
 
-write.csv(lra_ages$low_spread,"data/geochron/plotting/single_grain/lra_ages/lra_low_pass.csv",row.names = FALSE)
-write.csv(lra_ages$high_spread,"data/geochron/plotting/single_grain/lra_ages/lra_hi_pass.csv",row.names = FALSE)
+write.csv(lra_ages$low_spread,"data/geochron/plotting/single_grain/10_CI_Age/lra_ages/lra_low_pass.csv",row.names = FALSE)
+write.csv(lra_ages$high_spread,"data/geochron/plotting/single_grain/10_CI_Age/lra_ages/lra_hi_pass.csv",row.names = FALSE)
  
 # BRe 
-write.csv(bre_ages$low_spread,"data/geochron/plotting/single_grain/bre_ages/bre_low_pass.csv",row.names = FALSE)
-write.csv(bre_ages$high_spread,"data/geochron/plotting/single_grain/bre_ages/bre_hi_pass.csv",row.names = FALSE)
+write.csv(bre_ages$low_spread,"data/geochron/plotting/single_grain/10_CI_Age/bre_ages/bre_low_pass.csv",row.names = FALSE)
+write.csv(bre_ages$high_spread,"data/geochron/plotting/single_grain/10_CI_Age/bre_ages/bre_hi_pass.csv",row.names = FALSE)
 
 # BRc
 
-write.csv(brc_ages$low_spread,"data/geochron/plotting/single_grain/brc_ages/brc_low_pass.csv",row.names = FALSE)
-write.csv(brc_ages$high_spread,"data/geochron/plotting/single_grain/brc_ages/brc_hi_pass.csv",row.names = FALSE)
+write.csv(brc_ages$low_spread,"data/geochron/plotting/single_grain/10_CI_Age/brc_ages/brc_low_pass.csv",row.names = FALSE)
+write.csv(brc_ages$high_spread,"data/geochron/plotting/single_grain/10_CI_Age/brc_ages/brc_hi_pass.csv",row.names = FALSE)
 
 
 

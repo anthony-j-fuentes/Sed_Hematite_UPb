@@ -97,7 +97,7 @@ get_spread_report <- function(df, name_filter) {
 plot_spread_v_error <- function(report_df, name, type = "Pb", scale = "relative") {
   library(ggplot2)
   
-  # 1. Prepare data: Calculate Relative Error
+ 
   plot_data <- report_df %>%
     filter(!is.na(age), !is.na(ci), age > 0) %>%
     mutate(rel_error_pct = (ci / age))
@@ -633,32 +633,33 @@ filter_composition<- function(upb,comp){
 
 
 
-out_dir <- "~/GitHub/Sed_Hematite_UPb/figures/geochron/single_grain"
+out_dir <- "~/figures/geochron/single_grain"
 
 
 #### Read in the data ##### 
-upb_data <- read.csv("data/geochron/plotting/upb_data/2025_day1_fin.csv")
-upb_data2 <- read.csv("data/geochron/plotting/upb_data/2025_day2_fin.csv")
-upb_data3<-read.csv("data/geochron/plotting/upb_data/2025_day3_fin.csv")
-upb_data4<-read.csv("data/geochron/plotting/upb_data/2025_day4_fin.csv")
-upb_data5<-read.csv("data/geochron/plotting/upb_data/2025_day5.csv")
-upb_data_old <- read.csv("data/geochron/plotting/upb_data/2024_dh.csv")
-upb_data_old_02 <- read.csv("data/geochron/plotting/upb_data/2024_dh_02.csv")
+upb_data <- read.csv("../data/geochron/plotting/upb_data/2025_day1_fin.csv")
+upb_data2 <- read.csv("../data/geochron/plotting/upb_data/2025_day2_fin.csv")
+upb_data3<-read.csv("../data/geochron/plotting/upb_data/2025_day3_fin.csv")
+upb_data4<-read.csv("../data/geochron/plotting/upb_data/2025_day4_fin.csv")
+upb_data5<-read.csv("../data/geochron/plotting/upb_data/2025_day5.csv")
+upb_data_old <- read.csv("../data/geochron/plotting/upb_data/2024_dh.csv")
+upb_data_old_02 <- read.csv("../data/geochron/plotting/upb_data/2024_dh_02.csv")
 
 
 # Compositions 
 
-hem_grains<-read.csv("data/eds/class/total_hematite_v2.csv")
-titano_grains<-read.csv("data/eds/class/total_titano_hematite_v2.csv")
+hem_grains<-read.csv("../data/eds/class/total_hematite_v2.csv")
+titano_grains<-read.csv("../data/eds/class/total_titano_hematite_v2.csv")
 hematite_grains<-unique(rbind(hem_grains,titano_grains))
 
+prop_val <- FALSE
 
 
 ##### Filter by Pb spread #######
 
 # Set the Pb ratio filter here - 
 
-sample_spread=0.04
+sample_spread=0.015
 
 ### Filter by user specified filter 
 day_01<-filter_by_spread(upb_data,name_filter='LRa',thrs=sample_spread,
@@ -719,7 +720,6 @@ apr_24_02_titano<-filter_composition(apr_24_02, titano_grains)
 #### This region of the code is just to get an overview by day- all the plots of grains passing the 
 ### filtering threshold will plot all at once so if you don't want that skip
 
-prop_val <- FALSE
 
 # First hematite 
 plot_by_sample(apr_24_hem,prop_val,save=FALSE)
