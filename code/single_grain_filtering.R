@@ -637,19 +637,19 @@ out_dir <- "~/figures/geochron/single_grain"
 
 
 #### Read in the data ##### 
-upb_data <- read.csv("../data/geochron/plotting/upb_data/2025_day1_fin.csv")
-upb_data2 <- read.csv("../data/geochron/plotting/upb_data/2025_day2_fin.csv")
-upb_data3<-read.csv("../data/geochron/plotting/upb_data/2025_day3_fin.csv")
-upb_data4<-read.csv("../data/geochron/plotting/upb_data/2025_day4_fin.csv")
-upb_data5<-read.csv("../data/geochron/plotting/upb_data/2025_day5.csv")
-upb_data_old <- read.csv("../data/geochron/plotting/upb_data/2024_dh.csv")
-upb_data_old_02 <- read.csv("../data/geochron/plotting/upb_data/2024_dh_02.csv")
+upb_data <- read.csv("data/geochron/plotting/upb_data/2025_day1_fin.csv")
+upb_data2 <- read.csv("data/geochron/plotting/upb_data/2025_day2_fin.csv")
+upb_data3<-read.csv("data/geochron/plotting/upb_data/2025_day3_fin.csv")
+upb_data4<-read.csv("data/geochron/plotting/upb_data/2025_day4_fin.csv")
+upb_data5<-read.csv("data/geochron/plotting/upb_data/2025_day5.csv")
+upb_data_old <- read.csv("data/geochron/plotting/upb_data/2024_dh.csv")
+upb_data_old_02 <- read.csv("data/geochron/plotting/upb_data/2024_dh_02.csv")
 
 
 # Compositions 
 
-hem_grains<-read.csv("../data/eds/class/total_hematite_v2.csv")
-titano_grains<-read.csv("../data/eds/class/total_titano_hematite_v2.csv")
+hem_grains<-read.csv("data/eds/class/total_hematite_v2.csv")
+titano_grains<-read.csv("data/eds/class/total_titano_hematite_v2.csv")
 hematite_grains<-unique(rbind(hem_grains,titano_grains))
 
 prop_val <- FALSE
@@ -797,7 +797,7 @@ plot_grains_wetherill(acropolis_03,'Acropolis',prop = prop_val,hide = TRUE,pts=c
 plot_grains_wetherill(acropolis_04,'Acropolis',prop = prop_val,hide = TRUE,pts=c(),zoom=TRUE)
 
 
-lra_grain<-splt_data(day_02_titano,'LRa02_grain_90','FALSE')
+lra_grain<-splt_data(day_02_hem,'LRa02_grain_90','FALSE')
 lra_age<-age(lra_grain,method = "U238-Pb206", oerr = 3, 
              type = 3, common.Pb = 2, isochron = FALSE)
 lra_age$err

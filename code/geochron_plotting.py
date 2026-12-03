@@ -104,9 +104,9 @@ def hilo_split(filepath):
     high = low = None
     for file in os.listdir(filepath):
         if file.endswith('hi_pass.csv'):
-            high = pd.read_csv(os.path.join(filepath, file))
+            high = _read_csv_or_empty(os.path.join(filepath, file))
         elif file.endswith('low_pass.csv'):
-            low = pd.read_csv(os.path.join(filepath, file))
+            low = _read_csv_or_empty(os.path.join(filepath, file))
 
     if high is None or low is None:
         raise FileNotFoundError(
@@ -114,18 +114,48 @@ def hilo_split(filepath):
     return high, low
 
 
+def _empty_ranked():
+    """An empty DataFrame with the columns the plot functions expect."""
+    return pd.DataFrame({'age': pd.Series(dtype=float),
+                         'ci': pd.Series(dtype=float),
+                         'rank': pd.Series(dtype=float)})
+
+
+def _read_csv_or_empty(path):
+    """read_csv that returns an empty DataFrame for a zero-byte file."""
+    try:
+        return pd.read_csv(path)
+    except pd.errors.EmptyDataError:
+        return pd.DataFrame()
+
+
 def add_rank(data):
     """Sort by age (descending) and add an evenly spaced 'rank' column (0-50).
 
+    Empty input (no rows, or no columns at all) is fine: it returns an empty
+    DataFrame that still has 'age', 'ci' and 'rank' columns, so downstream
+    plots draw an empty panel instead of raising.
+
     Returns a new DataFrame; the input is not modified.
     """
-    data = data.sort_values('age', ascending=False).copy()
+    data = data.copy()
+    if data.empty:
+        for col in ('age', 'ci', 'rank'):
+            if col not in data.columns:
+                data[col] = pd.Series(dtype=float)
+        return data
+
+    data = data.sort_values('age', ascending=False)
     data['rank'] = np.linspace(0, 50, len(data))
     return data
 
 
 def text_so(file_path, keys):
     """Read one file per key (first filename containing the key) and rank it.
+
+    A key with no matching file, or whose file is empty, still gets an entry
+    (an empty ranked DataFrame) so the corresponding plot panel is drawn with
+    no points.
 
     Returns
     -------
@@ -137,10 +167,11 @@ def text_so(file_path, keys):
     for key in keys:
         match = next((f for f in all_files if key in f), None)
         if match:
-            df = pd.read_csv(os.path.join(file_path, match))
+            df = _read_csv_or_empty(os.path.join(file_path, match))
             data_dict[key] = add_rank(df)
         else:
-            print(f"Warning: No file found containing '{key}'")
+            print(f"Warning: No file found containing '{key}'; using empty data")
+            data_dict[key] = _empty_ranked()
 
     return data_dict
 
@@ -153,6 +184,8 @@ def comp_filt(df_hi, df_lo, ti_grains, hem_grains):
     (hem_hi, hem_lo, ti_hi, ti_lo) : tuple of ranked DataFrames
     """
     def _subset(df, grains):
+        if 'sample' not in df.columns or 'Grain' not in grains.columns:
+            return add_rank(pd.DataFrame())
         return add_rank(df[df['sample'].isin(grains['Grain'])])
 
     ti_hi = _subset(df_hi, ti_grains)
@@ -263,6 +296,11 @@ def plot_dataset(ax, data, name, filter_type, colors, markers, total_counts,
                 marker=marker, mfc=color, ecolor=color,
                 markeredgecolor='black', ls='')
 
+    # With no points matplotlib falls back to a 0-1 y-range, which would put
+    # the n= and spread labels off the panel; use the usual rank range instead.
+    if data.empty:
+        ax.set_ylim(-2.5, 52.5)
+
     n_text = f'n= {len(data)}' if total is None else f'n= {len(data)}/{total}'
     ax.text(3300, 50, n_text, fontname='Arial', fontsize=16)
 
@@ -341,15 +379,18 @@ def create_comparison_figure(data_dict, colors, markers, total_counts,
     return fig
 
 
-def _prec_comp_single(up_data, low_data, prec_thrsh, name, colors, markers,
+def _prec_comp_single(data_list, prec_labels, name, colors, markers,
                      total_counts, thresholds, figsize, label_fmt):
-    """Build the 2x2 precision-comparison figure for one section."""
-    fig, axes = plt.subplots(nrows=2, ncols=2, figsize=figsize)
+    """Build the n x 2 precision-comparison figure for one section."""
+    n_rows = len(data_list)
+    if figsize is None:
+        figsize = (18, 4.5 * n_rows)
 
-    rows = [(up_data, prec_thrsh[0]), (low_data, prec_thrsh[1])]
+    fig, axes = plt.subplots(nrows=n_rows, ncols=2, figsize=figsize,
+                             squeeze=False)
     filters = ['low', 'high']
 
-    for row_idx, (data_dict, prec) in enumerate(rows):
+    for row_idx, (data_dict, prec) in enumerate(zip(data_list, prec_labels)):
         for col_idx, filter_type in enumerate(filters):
             ax = axes[row_idx, col_idx]
             data = data_dict[f"{name.lower()}_{filter_type}"]
@@ -358,13 +399,13 @@ def _prec_comp_single(up_data, low_data, prec_thrsh, name, colors, markers,
                          colors=colors, markers=markers,
                          total_counts=total_counts, thresholds=thresholds,
                          show_spread_label=(row_idx == 0),
-                         show_legend=(row_idx == 1 and col_idx == 0))
+                         show_legend=(row_idx == n_rows - 1 and col_idx == 0))
 
             # Same section on every panel, so only title the top row
             if row_idx > 0:
                 ax.set_title('')
 
-            # Precision cutoff label, upper-left panel of each row
+            # Precision cutoff label, above the left panel of each row
             if col_idx == 0:
                 ax.text(0.02, 1.1, label_fmt.format(prec),
                         transform=ax.transAxes, fontsize=18,
@@ -376,24 +417,23 @@ def _prec_comp_single(up_data, low_data, prec_thrsh, name, colors, markers,
     return fig
 
 
-def prec_comp_fig(up_data, low_data, prec_thrsh, thresholds, name=None,
+def prec_comp_fig(data_list, prec_labels, thresholds, name=None,
                   colors=None, markers=None, total_counts=None,
-                  figsize=(18, 9), label_fmt='CI/Age \u2264 {}'):
-    """2x2 age-rank figure(s) comparing two CI/Age (precision) cutoffs.
+                  figsize=None, label_fmt='CI/Age \u2264 {}'):
+    """n x 2 age-rank figure(s) comparing any number of CI/Age cutoffs.
 
-    Rows are the two precision datasets (upper row = ``up_data``, lower row =
-    ``low_data``); columns are the low (left) and high (right) Pb/Pb spread
-    thresholds. The precision cutoff for each row is labeled above the
-    left-hand panel of that row.
+    Each entry in ``data_list`` becomes one row (first entry = top row).
+    Columns are the low (left) and high (right) Pb/Pb spread thresholds.
 
     Parameters
     ----------
-    up_data, low_data : dict
-        Ranked data keyed like ``create_comparison_figure``'s input
-        ('lra_low', 'lra_high', 'bre_low', ...), filtered at the CI/Age cutoff
-        for the upper and lower row respectively.
-    prec_thrsh : tuple
-        (upper_row_cutoff, lower_row_cutoff), e.g. (0.5, 0.15).
+    data_list : list of dict
+        One dict per row, ordered top to bottom. Each is keyed like
+        ``create_comparison_figure``'s input ('lra_low', 'lra_high',
+        'bre_low', ...) and filtered at that row's CI/Age cutoff.
+    prec_labels : list
+        One entry per row, same order as ``data_list`` (e.g. [0.5, 0.15] or
+        ['0.5', '0.15']). Each is inserted into ``label_fmt``.
     thresholds : dict
         {'low': value, 'high': value} Pb/Pb spread thresholds.
     name : str or None
@@ -404,27 +444,176 @@ def prec_comp_fig(up_data, low_data, prec_thrsh, thresholds, name=None,
     total_counts : dict or None
         Keyed by section name. If None the panel labels read 'n= X' instead
         of 'n= X/total'.
+    figsize : tuple or None
+        Defaults to (18, 4.5 * number of rows).
     label_fmt : str
-        Format string for the row label; ``{}`` is replaced by the cutoff.
+        Format string for the row label; ``{}`` is replaced by the entry from
+        ``prec_labels``. Use '{}' to supply the complete label text yourself.
 
     Returns
     -------
     Figure if ``name`` is given, otherwise a dict {section name: Figure}.
     """
-    if len(prec_thrsh) != 2:
-        raise ValueError("prec_thrsh must be a (upper, lower) tuple")
+    if len(data_list) != len(prec_labels):
+        raise ValueError(
+            f"data_list has {len(data_list)} entries but prec_labels has "
+            f"{len(prec_labels)}; they must match.")
+    if len(data_list) == 0:
+        raise ValueError("data_list is empty")
 
     colors = GROUP_COLORS if colors is None else colors
     markers = GROUP_MARKERS if markers is None else markers
 
     def build(group):
-        return _prec_comp_single(up_data, low_data, prec_thrsh, group,
-                                 colors, markers, total_counts, thresholds,
-                                 figsize, label_fmt)
+        return _prec_comp_single(data_list, prec_labels, group, colors,
+                                 markers, total_counts, thresholds, figsize,
+                                 label_fmt)
 
     if name is not None:
         return build(name)
     return {group: build(group) for group in ['LRa', 'BRe', 'BRc']}
+
+
+# =============================================================================
+# Detrital zircon comparison
+# =============================================================================
+
+# Fallback styles if dz_styles is not given (one per zircon dataset, cycled)
+_DZ_DEFAULT_STYLES = [
+    {'color': '#dbb40c', 'marker': '^', 'alpha': 0.8},
+    {'color': '#41b6c4', 'marker': 's', 'alpha': 0.8},
+    {'color': '#bdbdbd', 'marker': 'v', 'alpha': 0.8},
+]
+
+
+def dz_comp(hem_data, dz_list, dz_styles=None, name='LRa',
+            colors=None, markers=None, filter_type=None, thresholds=None,
+            total_count=None, dz_errorbars=False, dz_size=6,
+            hem_label=None, ax=None, figsize=(10, 5),
+            xlim=(0, 4300), xtick_int=500, legend_loc='upper left'):
+    """Overlay detrital zircon ages on a hematite age-rank plot.
+
+    Each dataset (hematite and every zircon set) is ranked on its own with
+    ``add_rank`` (oldest = 0, youngest = 50), so they share the same 0-50 rank
+    axis and the plateaus can be compared directly regardless of n. The same
+    geologic background stripes as the other age-rank plots are used.
+    Zircon is drawn behind the hematite so the hematite stays readable.
+
+    Parameters
+    ----------
+    hem_data : DataFrame
+        Hematite ages with 'age' and 'ci' (and optionally 'rank'; if missing
+        it is added). Pass one filter at a time, e.g. ``lra_10_lo``.
+    dz_list : list of DataFrame
+        One DataFrame per zircon sample, each with 'age' and 'ci'.
+    dz_styles : list of dict or None
+        One dict per entry of ``dz_list``. Keys: 'color', 'marker', 'alpha',
+        'label' (plus any other ``ax.errorbar`` keyword, e.g. 'markersize').
+        Missing keys fall back to defaults; if None, defaults are used and the
+        label is taken from the 'sample' column when present.
+    name : str
+        Section key used to look up the hematite color / marker.
+    colors, markers : dict or None
+        Default to GROUP_COLORS / GROUP_MARKERS.
+    filter_type : str or None
+        'low' or 'high'. With ``thresholds`` it adds the Pb/Pb spread label.
+    thresholds : dict or None
+        {'low': value, 'high': value}
+    total_count : int or None
+        Total grains analyzed for the section; gives 'n= X/total' for hematite.
+    dz_errorbars : bool
+        Draw zircon age uncertainties (off by default; dense sets get busy).
+    dz_size : float
+        Zircon marker size (matplotlib ``markersize``).
+    hem_label : str or None
+        Legend label for hematite; defaults to '<name> hematite'.
+    ax : matplotlib Axes or None
+        Draw onto an existing axis; otherwise a new figure is made.
+    legend_loc : str or tuple
+        Passed to ``ax.legend``.
+
+    Returns
+    -------
+    (fig, ax)
+    """
+    if len(dz_list) == 0:
+        raise ValueError("dz_list is empty")
+    if dz_styles is not None and len(dz_styles) != len(dz_list):
+        raise ValueError(
+            f"dz_list has {len(dz_list)} entries but dz_styles has "
+            f"{len(dz_styles)}; they must match.")
+
+    colors = GROUP_COLORS if colors is None else colors
+    markers = GROUP_MARKERS if markers is None else markers
+
+    made_fig = ax is None
+    if made_fig:
+        fig, ax = plt.subplots(figsize=figsize)
+    else:
+        fig = ax.figure
+
+    add_geology_background(ax, include_labels=True)
+
+    # --- Zircon (behind hematite) ---
+    dz_entries = []
+    for i, dz in enumerate(dz_list):
+        dz = add_rank(dz.dropna(subset=['age']))
+        style = dict(_DZ_DEFAULT_STYLES[i % len(_DZ_DEFAULT_STYLES)])
+        if dz_styles is not None:
+            style.update(dz_styles[i])      # copy; caller's dict untouched
+
+        color = style.pop('color')
+        label = style.pop('label', None)
+        if label is None:
+            label = (str(dz['sample'].iloc[0]) if 'sample' in dz.columns
+                     and not dz.empty else f'Zircon {i + 1}')
+        style.setdefault('markersize', dz_size)
+        style.setdefault('markeredgecolor', 'black')
+        style.setdefault('markeredgewidth', 0.5)
+
+        dz_entries.append(f'{label} (n= {len(dz)})')
+        ax.errorbar(dz['age'], dz['rank'],
+                    xerr=dz['ci'] if dz_errorbars else None,
+                    mfc=color, ecolor=color, ls='', zorder=2,
+                    label=dz_entries[-1], **style)
+
+    # --- Hematite (on top) ---
+    hem = hem_data if 'rank' in hem_data.columns else add_rank(hem_data)
+    n_hem = len(hem)
+    n_text = f'n= {n_hem}' if total_count is None else f'n= {n_hem}/{total_count}'
+    hem_label = f'{name} hematite' if hem_label is None else hem_label
+    spread = ''
+    if filter_type is not None and thresholds is not None:
+        spread = (f'\n$^{{207}}$Pb/$^{{206}}$Pb spread >{thresholds[filter_type]}')
+    hem_entry = f'{hem_label} ({n_text}){spread}'
+    if not hem.empty:
+        ax.errorbar(hem['age'], hem['rank'], xerr=hem['ci'],
+                    marker=markers[name], mfc=colors[name], ecolor=colors[name],
+                    markeredgecolor='black', ls='', zorder=4,
+                    label=hem_entry)
+    else:
+        ax.plot([], [], marker=markers[name], mfc=colors[name],
+                markeredgecolor='black', ls='',
+                label=hem_entry)
+
+    ax.set_ylim(-2.5, 52.5)
+
+    _format_age_axis(ax, xlim=xlim, xtick_int=xtick_int)
+    ax.set_xlabel('Age (Ma)', fontsize=16)
+    ax.set_title(name, fontsize=20)
+
+    handles, labels = ax.get_legend_handles_labels()
+    data_labels = [hem_entry] + dz_entries
+    order = ([labels.index(l) for l in data_labels]
+             + [j for j, l in enumerate(labels) if l not in data_labels])
+    leg = ax.legend([handles[j] for j in order], [labels[j] for j in order],
+                    fancybox=False, framealpha=1, edgecolor='k', fontsize=12,
+                    loc=legend_loc)
+    leg.set_rasterized(True)
+
+    if made_fig:
+        fig.tight_layout()
+    return fig, ax
 
 
 # =============================================================================

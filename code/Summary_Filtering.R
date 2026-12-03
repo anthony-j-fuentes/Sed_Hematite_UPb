@@ -433,6 +433,68 @@ text_ages<- function(df,txt_df,txt){
 }
 
 
+### This function handles the pb/age output table ##
+age_table_export <- function(df, name, prop, comp, pts = NULL, min_n = 3,
+                             max_age = 4540) {
+  
+  base_df <- df %>%
+    mutate(sample_grp = str_remove(X, "_\\d+$")) %>%
+    filter_composition(comp = comp) %>%
+    filter(str_detect(X, name))
+  
+  # Manually omitted spots (optional)
+  if (!is.null(pts)) base_df <- remove_pts(base_df, pts = pts)
+  
+  # Per-grain fit: return() here only exits this inner function
+  fit_one <- function(sg) {
+    grain_data <- splt_data(base_df, sg, prop)
+    n_pts      <- nrow(grain_data$x)   # points actually used in the regression
+    
+    if (n_pts < min_n) return(NULL)
+    
+    indiv_age <- age(grain_data, method = "U238-Pb206", type = 3,
+                     common.Pb = 0, isochron = TRUE, oerr = 2)
+    
+    if (is.null(indiv_age$par)) return(NULL)
+    
+    age_val <- as.numeric(indiv_age$par["t"])
+    
+    # Drop physically impossible ages (older than the Earth)
+    if (is.na(age_val) || age_val > max_age) return(NULL)
+    
+    data.frame(
+      sample       = sg,
+      n            = n_pts,
+      age          = age_val,
+      age_ci       = as.numeric(indiv_age$err["ci", "t"]),
+      pb207_206_i  = as.numeric(indiv_age$par["a0"]),
+      pb207_206_ci = as.numeric(indiv_age$err["ci", "a0"]),
+      mswd         = as.numeric(indiv_age$mswd[1]),
+      stringsAsFactors = FALSE
+    )
+  }
+  
+  out_list <- lapply(unique(base_df$sample_grp), function(sg) {
+    tryCatch(fit_one(sg), error = function(e) NULL)
+  })
+  
+  bind_rows(out_list)
+}
+
+# Stacey & Kramers (1975) two-stage model, 207Pb/206Pb at time t (Ma), t < 3700 Ma
+sk_76 <- function(t_ma) {
+  l238 <- 1.55125e-4   # per Ma
+  l235 <- 9.8485e-4    # per Ma
+  mu2  <- 9.735
+  r238_235 <- 137.88
+  T2   <- 3700         # Ma, start of stage 2
+  
+  pb206_204 <- 11.152 + mu2 * (exp(l238 * T2) - exp(l238 * t_ma))
+  pb207_204 <- 12.998 + (mu2 / r238_235) * (exp(l235 * T2) - exp(l235 * t_ma))
+  pb207_204 / pb206_204
+}
+
+
 
 
 ###### Main code body######
@@ -594,32 +656,59 @@ showtext::showtext_auto(FALSE)
 
 
 lra_ages<-do_filtering(df=big_data,name='LRa',prop=prop_val,comp=hematite_grains,low_thrs = lo_thrs,up_thrs=hi_thrs, 
-                       scale=scale,pts=pts_omit,age_prop =0.1 ,mswd_cutoff=mswd,type=type)
+                       scale=scale,pts=pts_omit,age_prop =0.5 ,mswd_cutoff=mswd,type=type)
 
 brc_ages<-do_filtering(df=big_data,name='BRc',prop=prop_val,comp=hematite_grains,low_thrs = lo_thrs,up_thrs=hi_thrs, 
-                       scale=scale,pts=pts_omit,age_prop =0.1 ,mswd_cutoff=mswd,type=type)
+                       scale=scale,pts=pts_omit,age_prop =0.5 ,mswd_cutoff=mswd,type=type)
 
 
 bre_ages<-do_filtering(df=big_data,name='BRe',prop=prop_val,comp=hematite_grains,low_thrs = lo_thrs,up_thrs=hi_thrs, 
-                       scale=scale,pts=pts_omit,age_prop =0.1 ,mswd_cutoff=mswd,type=type)
+                       scale=scale,pts=pts_omit,age_prop =0.5 ,mswd_cutoff=mswd,type=type)
 
+
+
+
+# Exports a per-grain age table with composition filtering ONLY.
+# No Pb/Pb spread filter, no MSWD cutoff, no age/precision cutoff.
+
+lra_table <- age_table_export(df = big_data, name = 'LRa', prop = prop_val,
+                              comp = hematite_grains, pts = pts_omit)
+lra_table <- lra_table %>%  mutate(sk_76= sk_76(age), .after = pb207_206_ci)
+
+write.csv(lra_table, "data/geochron/final_tables/lra_age_table.csv",
+          row.names = FALSE)
+
+bre_table <- age_table_export(df = big_data, name = 'BRe', prop = prop_val,
+                              comp = hematite_grains, pts = pts_omit)
+bre_table <- bre_table %>%  mutate(sk_76= sk_76(age), .after = pb207_206_ci)
+
+write.csv(bre_table, "data/geochron/final_tables/bre_age_table.csv",
+          row.names = FALSE)
+
+brc_table <- age_table_export(df = big_data, name = 'BRc', prop = prop_val,
+                              comp = hematite_grains, pts = pts_omit)
+
+brc_table <- brc_table %>%  mutate(sk_76= sk_76(age), .after = pb207_206_ci)
+
+write.csv(brc_table, "data/geochron/final_tables/brc_age_table.csv",
+          row.names = FALSE)
 
 
 ##### Export main data #####
 
 # LRa
 
-write.csv(lra_ages$low_spread,"data/geochron/plotting/single_grain/10_CI_Age/lra_ages/lra_low_pass.csv",row.names = FALSE)
-write.csv(lra_ages$high_spread,"data/geochron/plotting/single_grain/10_CI_Age/lra_ages/lra_hi_pass.csv",row.names = FALSE)
+write.csv(lra_ages$low_spread,"data/geochron/plotting/single_grain/15_CI_Age/lra_ages/lra_low_pass.csv",row.names = FALSE)
+write.csv(lra_ages$high_spread,"data/geochron/plotting/single_grain/15_CI_Age/lra_ages/lra_hi_pass.csv",row.names = FALSE)
  
 # BRe 
-write.csv(bre_ages$low_spread,"data/geochron/plotting/single_grain/10_CI_Age/bre_ages/bre_low_pass.csv",row.names = FALSE)
-write.csv(bre_ages$high_spread,"data/geochron/plotting/single_grain/10_CI_Age/bre_ages/bre_hi_pass.csv",row.names = FALSE)
+write.csv(bre_ages$low_spread,"data/geochron/plotting/single_grain/15_CI_Age/bre_ages/bre_low_pass.csv",row.names = FALSE)
+write.csv(bre_ages$high_spread,"data/geochron/plotting/single_grain/15_CI_Age/bre_ages/bre_hi_pass.csv",row.names = FALSE)
 
 # BRc
 
-write.csv(brc_ages$low_spread,"data/geochron/plotting/single_grain/10_CI_Age/brc_ages/brc_low_pass.csv",row.names = FALSE)
-write.csv(brc_ages$high_spread,"data/geochron/plotting/single_grain/10_CI_Age/brc_ages/brc_hi_pass.csv",row.names = FALSE)
+write.csv(brc_ages$low_spread,"data/geochron/plotting/single_grain/15_CI_Age/brc_ages/brc_low_pass.csv",row.names = FALSE)
+write.csv(brc_ages$high_spread,"data/geochron/plotting/single_grain/15_CI_Age/brc_ages/brc_hi_pass.csv",row.names = FALSE)
 
 
 
