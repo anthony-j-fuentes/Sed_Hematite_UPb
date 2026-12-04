@@ -490,7 +490,8 @@ def dz_comp(hem_data, dz_list, dz_styles=None, name='LRa',
             colors=None, markers=None, filter_type=None, thresholds=None,
             total_count=None, dz_errorbars=False, dz_size=6,
             hem_label=None, ax=None, figsize=(10, 5),
-            xlim=(0, 4300), xtick_int=500, legend_loc='upper left'):
+            xlim=(0, 4300), xtick_int=500, legend_loc='upper left',
+            show_legend=True):
     """Overlay detrital zircon ages on a hematite age-rank plot.
 
     Each dataset (hematite and every zircon set) is ranked on its own with
@@ -531,6 +532,8 @@ def dz_comp(hem_data, dz_list, dz_styles=None, name='LRa',
         Draw onto an existing axis; otherwise a new figure is made.
     legend_loc : str or tuple
         Passed to ``ax.legend``.
+    show_legend : bool
+        Set False to skip the legend (used by ``pdp_rank``).
 
     Returns
     -------
@@ -602,18 +605,268 @@ def dz_comp(hem_data, dz_list, dz_styles=None, name='LRa',
     ax.set_xlabel('Age (Ma)', fontsize=16)
     ax.set_title(name, fontsize=20)
 
-    handles, labels = ax.get_legend_handles_labels()
-    data_labels = [hem_entry] + dz_entries
-    order = ([labels.index(l) for l in data_labels]
-             + [j for j, l in enumerate(labels) if l not in data_labels])
-    leg = ax.legend([handles[j] for j in order], [labels[j] for j in order],
-                    fancybox=False, framealpha=1, edgecolor='k', fontsize=12,
-                    loc=legend_loc)
-    leg.set_rasterized(True)
+    if show_legend:
+        handles, labels = ax.get_legend_handles_labels()
+        data_labels = [hem_entry] + dz_entries
+        order = ([labels.index(l) for l in data_labels]
+                 + [j for j, l in enumerate(labels) if l not in data_labels])
+        leg = ax.legend([handles[j] for j in order], [labels[j] for j in order],
+                        fancybox=False, framealpha=1, edgecolor='k', fontsize=12,
+                        loc=legend_loc)
+        leg.set_rasterized(True)
 
     if made_fig:
         fig.tight_layout()
     return fig, ax
+
+
+def _pdp_curve(ages, sigmas, x):
+    """Probability density plot: sum of one Gaussian per age, unit area.
+
+    Each Gaussian is centered on an age with a standard deviation equal to
+    that age's 1-sigma uncertainty. Returns zeros if there are no ages.
+    """
+    ages = np.asarray(ages, dtype=float)
+    sigmas = np.asarray(sigmas, dtype=float)
+    if ages.size == 0:
+        return np.zeros_like(x, dtype=float)
+
+    z = (x[:, None] - ages[None, :]) / sigmas[None, :]
+    dens = np.exp(-0.5 * z ** 2) / (sigmas[None, :] * np.sqrt(2 * np.pi))
+    curve = dens.sum(axis=1)
+
+    # Normalize over the plotted range so every dataset has unit area, which
+    # keeps a 30-age and a 140-age dataset comparable.
+    area = float(np.sum((curve[1:] + curve[:-1]) * np.diff(x)) / 2)
+    return curve / area if area > 0 else curve
+
+
+def pdp(hem_data, dz_list, dz_styles=None, hem_style=None, name='LRa',
+        colors=None, ci_sigma=2, min_sigma=1.0, filter_type=None,
+        thresholds=None, total_count=None, ax=None, figsize=(10, 6),
+        xlim=(0, 4300), xtick_int=500, legend_loc='upper left',
+        fill_alpha=None, step=1.0, show_legend=True):
+    """Probability density plots (sum of Gaussians) for hematite and zircon.
+
+    Every dataset is treated identically: each age becomes a Gaussian with a
+    width set by its own uncertainty, the Gaussians are summed, and the
+    curve is normalized to unit area. Drawn on the same geologic stripes as
+    the age-rank plots, with a translucent fill and a solid outline.
+
+    Parameters
+    ----------
+    hem_data : DataFrame
+        Hematite ages with 'age' and 'ci'.
+    dz_list : list of DataFrame
+        One DataFrame per zircon sample, each with 'age' and 'ci'.
+    dz_styles : list of dict or None
+        One dict per entry of ``dz_list``; uses 'color', 'alpha' and 'label'
+        (markers and other keys are ignored here). Missing keys fall back
+        to defaults, and the label to the 'sample' column.
+    hem_style : dict or None
+        Same keys for the hematite curve. Defaults to the section color from
+        GROUP_COLORS, alpha 0.5 and label '<name> hematite'.
+    name : str
+        Section key, used for the default hematite color and the title.
+    colors : dict or None
+        Defaults to GROUP_COLORS.
+    ci_sigma : {1, 2}
+        What the 'ci' columns are. Gaussian widths need 1-sigma, so the
+        default (2, i.e. ci is 2-sigma) halves them. Use 1 if ci is already
+        1-sigma.
+    min_sigma : float
+        Floor (Ma) on the Gaussian width, so an extremely precise age cannot
+        become a numerical spike.
+    filter_type, thresholds, total_count
+        As in ``dz_comp``: they add the Pb/Pb spread and 'n= X/total' to the
+        hematite legend entry.
+    ax : matplotlib Axes or None
+        Draw onto an existing axis; otherwise a new figure is made.
+    fill_alpha : float or None
+        Overrides every dataset's alpha for the fill.
+    step : float
+        Grid spacing in Ma.
+    show_legend : bool
+        Set False to skip the legend (used by ``pdp_rank``).
+
+    Returns
+    -------
+    (fig, ax)
+    """
+    if len(dz_list) == 0:
+        raise ValueError("dz_list is empty")
+    if dz_styles is not None and len(dz_styles) != len(dz_list):
+        raise ValueError(
+            f"dz_list has {len(dz_list)} entries but dz_styles has "
+            f"{len(dz_styles)}; they must match.")
+    if ci_sigma not in (1, 2):
+        raise ValueError("ci_sigma must be 1 or 2")
+
+    colors = GROUP_COLORS if colors is None else colors
+
+    made_fig = ax is None
+    if made_fig:
+        fig, ax = plt.subplots(figsize=figsize)
+    else:
+        fig = ax.figure
+
+    add_geology_background(ax, include_labels=True)
+
+    x = np.arange(xlim[0], xlim[1] + step, step)
+
+    def draw(df, style, n_text, extra, zorder):
+        df = df.dropna(subset=['age', 'ci'])
+        sig = np.maximum(df['ci'].to_numpy(dtype=float) / ci_sigma, min_sigma)
+        curve = _pdp_curve(df['age'], sig, x)
+
+        color = style['color']
+        alpha = style['alpha'] if fill_alpha is None else fill_alpha
+        entry = f"{style['label']} ({n_text(len(df))}){extra}"
+        ax.fill_between(x, 0, curve, color=color, alpha=alpha, lw=0,
+                        zorder=zorder, label=entry)
+        ax.plot(x, curve, color=color, lw=1.5, zorder=zorder + 0.1)
+        return entry
+
+    # --- Zircon (behind hematite) ---
+    dz_entries = []
+    for i, dz in enumerate(dz_list):
+        style = dict(_DZ_DEFAULT_STYLES[i % len(_DZ_DEFAULT_STYLES)])
+        if dz_styles is not None:
+            style.update(dz_styles[i])
+        if style.get('label') is None:
+            style['label'] = (str(dz['sample'].iloc[0])
+                              if 'sample' in dz.columns and not dz.empty
+                              else f'Zircon {i + 1}')
+        dz_entries.append(draw(dz, style, lambda n: f'n= {n}', '', 2))
+
+    # --- Hematite (on top) ---
+    style = {'color': colors[name], 'alpha': 0.5, 'label': f'{name} hematite'}
+    if hem_style is not None:
+        style.update(hem_style)
+    extra = ''
+    if filter_type is not None and thresholds is not None:
+        extra = (f'\n$^{{207}}$Pb/$^{{206}}$Pb spread '
+                 f'>{thresholds[filter_type]}')
+    n_text = ((lambda n: f'n= {n}') if total_count is None
+              else (lambda n: f'n= {n}/{total_count}'))
+    hem_entry = draw(hem_data, style, n_text, extra, 4)
+
+    _format_age_axis(ax, xlim=xlim, xtick_int=xtick_int)
+    # Density is the point of this plot, so bring the y-axis back
+    ax.get_yaxis().set_visible(True)
+    ax.spines['left'].set_visible(True)
+    ax.set_ylim(bottom=0)
+    ax.ticklabel_format(axis='y', style='sci', scilimits=(0, 0))
+    ax.set_ylabel('Probability density', fontsize=16)
+    ax.set_xlabel('Age (Ma)', fontsize=16)
+    ax.set_title(name, fontsize=20)
+
+    if show_legend:
+        handles, labels = ax.get_legend_handles_labels()
+        data_labels = [hem_entry] + dz_entries
+        order = ([labels.index(l) for l in data_labels]
+                 + [j for j, l in enumerate(labels) if l not in data_labels])
+        leg = ax.legend([handles[j] for j in order], [labels[j] for j in order],
+                        fancybox=False, framealpha=1, edgecolor='k', fontsize=12,
+                        loc=legend_loc)
+        leg.set_rasterized(True)
+
+    if made_fig:
+        fig.tight_layout()
+    return fig, ax
+
+
+def _circle_label(ax, text, loc, fontsize=20):
+    """Bold letter in a white circle, positioned in axes coordinates."""
+    ax.text(loc[0], loc[1], text, transform=ax.transAxes, fontsize=fontsize,
+            fontweight='bold', va='center', ha='left', clip_on=False,
+            bbox=dict(boxstyle='circle,pad=0.2', fc='white', ec='black',
+                      alpha=1.0), zorder=10)
+
+
+def pdp_rank(hem_data, dz_list, dz_styles=None, hem_style=None, name='LRa',
+             colors=None, markers=None, filter_type=None, thresholds=None,
+             total_count=None, dz_errorbars=False, dz_size=6, hem_label=None,
+             ci_sigma=2, min_sigma=1.0, fill_alpha=None, step=1.0,
+             xlim=(0, 4300), xtick_int=500, legend_loc='upper left',
+             legend_panel='rank', figsize=(10, 10), height_ratios=(1, 1),
+             panel_labels=('A', 'B'), a_loc=(0.02, 1.1), b_loc=(0.02, 0.08)):
+    """Age-rank (A, top) and probability density (B, bottom) in one figure.
+
+    Calls ``dz_comp`` for the top panel and ``pdp`` for the bottom panel on
+    the same geologic stripes and age range. Arguments are those of the two
+    functions; see their docstrings for details.
+
+    Parameters
+    ----------
+    hem_data, dz_list, dz_styles, name, colors, filter_type, thresholds,
+    total_count, xlim, xtick_int, legend_loc
+        Shared by both panels.
+    hem_style : dict or None
+        Hematite style ('color', 'alpha', 'label') for the PDP. A 'color'
+        here also recolors the hematite markers on the rank panel, and a
+        'label' is used for the rank legend too.
+    markers, dz_errorbars, dz_size, hem_label
+        Age-rank panel only (``dz_comp``).
+    ci_sigma, min_sigma, fill_alpha, step
+        PDP panel only (``pdp``).
+    legend_panel : {'rank', 'pdp', 'both', 'none'}
+        Which panel carries the legend. Default 'rank' (one legend only).
+    figsize : tuple
+    height_ratios : tuple
+        Relative heights of the rank and PDP panels.
+    panel_labels : (str, str)
+        Letters for the top and bottom panels; None for no labels.
+    a_loc, b_loc : (float, float)
+        Label positions in axes coordinates of each panel. Default puts A
+        above the top-left of the rank panel and B in the lower-left corner
+        of the PDP panel.
+
+    Returns
+    -------
+    (fig, (ax_rank, ax_pdp))
+    """
+    if legend_panel not in ('rank', 'pdp', 'both', 'none'):
+        raise ValueError("legend_panel must be 'rank', 'pdp', 'both' or 'none'")
+
+    colors = dict(GROUP_COLORS if colors is None else colors)
+    hem_style = dict(hem_style) if hem_style else {}
+    # Keep hematite color / label consistent between the two panels
+    if 'color' in hem_style:
+        colors[name] = hem_style['color']
+    if hem_label is None:
+        hem_label = hem_style.get('label')
+    elif 'label' not in hem_style:
+        hem_style['label'] = hem_label
+
+    fig, (ax_rank, ax_pdp) = plt.subplots(
+        nrows=2, ncols=1, figsize=figsize,
+        gridspec_kw={'height_ratios': list(height_ratios)})
+
+    dz_comp(hem_data, dz_list, dz_styles, name=name, colors=colors,
+            markers=markers, filter_type=filter_type, thresholds=thresholds,
+            total_count=total_count, dz_errorbars=dz_errorbars,
+            dz_size=dz_size, hem_label=hem_label, ax=ax_rank, xlim=xlim,
+            xtick_int=xtick_int, legend_loc=legend_loc,
+            show_legend=legend_panel in ('rank', 'both'))
+
+    pdp(hem_data, dz_list, dz_styles, hem_style=hem_style or None, name=name,
+        colors=colors, ci_sigma=ci_sigma, min_sigma=min_sigma,
+        filter_type=filter_type, thresholds=thresholds,
+        total_count=total_count, ax=ax_pdp, xlim=xlim, xtick_int=xtick_int,
+        legend_loc=legend_loc, fill_alpha=fill_alpha, step=step,
+        show_legend=legend_panel in ('pdp', 'both'))
+
+    # One title / x-label for the pair
+    ax_pdp.set_title('')
+    ax_rank.set_xlabel('')
+
+    if panel_labels is not None:
+        _circle_label(ax_rank, panel_labels[0], a_loc)
+        _circle_label(ax_pdp, panel_labels[1], b_loc)
+
+    fig.tight_layout()
+    return fig, (ax_rank, ax_pdp)
 
 
 # =============================================================================
