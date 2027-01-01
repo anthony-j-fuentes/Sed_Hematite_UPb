@@ -396,7 +396,10 @@ do_filtering <- function(df, name, prop, comp, pts,
 
   base_df <- df %>%
     mutate(sample_grp = str_remove(X, "_\\d+$")) %>%
-    filter_composition(comp = comp)
+    filter_composition(comp = comp) %>%
+    # Omitted spots are removed first so that the spread and slope filters
+    # only consider the spots used in the regression
+    remove_pts(pts = pts)
   
 
   df_low <- base_df %>%
@@ -406,7 +409,6 @@ do_filtering <- function(df, name, prop, comp, pts,
                      type = type, 
                      scale = scale) %>%
 
-    remove_pts(pts = pts) %>%
     mswd_filt(prop = prop, thrs = mswd_cutoff, age_prp = age_prop)
   
   df_high <- base_df %>%
@@ -415,8 +417,6 @@ do_filtering <- function(df, name, prop, comp, pts,
                      thrs = up_thrs, 
                      type = type, 
                      scale = scale) %>%
-
-    remove_pts(pts = pts) %>%
 
     mswd_filt(prop = prop, thrs = mswd_cutoff, age_prp = age_prop)
   
@@ -696,22 +696,18 @@ write.csv(brc_table, "data/geochron/final_tables/brc_age_table.csv",
 
 ##### Export main data #####
 
-# LRa
-
-write.csv(lra_ages$low_spread,"data/geochron/plotting/single_grain/15_CI_Age/lra_ages/lra_low_pass.csv",row.names = FALSE)
-write.csv(lra_ages$high_spread,"data/geochron/plotting/single_grain/15_CI_Age/lra_ages/lra_hi_pass.csv",row.names = FALSE)
- 
-# BRe 
-write.csv(bre_ages$low_spread,"data/geochron/plotting/single_grain/15_CI_Age/bre_ages/bre_low_pass.csv",row.names = FALSE)
-write.csv(bre_ages$high_spread,"data/geochron/plotting/single_grain/15_CI_Age/bre_ages/bre_hi_pass.csv",row.names = FALSE)
-
-# BRc
-
-write.csv(brc_ages$low_spread,"data/geochron/plotting/single_grain/15_CI_Age/brc_ages/brc_low_pass.csv",row.names = FALSE)
-write.csv(brc_ages$high_spread,"data/geochron/plotting/single_grain/15_CI_Age/brc_ages/brc_hi_pass.csv",row.names = FALSE)
-
-
-
+# One set of tables per CI/Age threshold, each written to its <threshold>_CI_Age folder
+for (ci_age in c(0.50, 0.25, 0.15, 0.10)) {
+  for (section in names) {
+    ages <- do_filtering(df=big_data,name=section,prop=prop_val,comp=hematite_grains,low_thrs = lo_thrs,up_thrs=hi_thrs, 
+                         scale=scale,pts=pts_omit,age_prop=ci_age,mswd_cutoff=mswd,type=type)
+    
+    sec <- tolower(section)
+    out_path <- file.path("data/geochron/plotting/single_grain", paste0(ci_age * 100, "_CI_Age"), paste0(sec, "_ages"))
+    write.csv(ages$low_spread, file.path(out_path, paste0(sec, "_low_pass.csv")), row.names = FALSE)
+    write.csv(ages$high_spread, file.path(out_path, paste0(sec, "_hi_pass.csv")), row.names = FALSE)
+  }
+}
 
 
 ##### Textural Processing #######
